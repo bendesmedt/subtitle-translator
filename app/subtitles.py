@@ -268,6 +268,7 @@ class _Segment:
     core: str
     trail: str
     caps: bool = False
+    sdh: bool = False  # the whole segment was a bracketed sound description: "[sighs]", "(DOOR SHUTS)"
 
     @property
     def query(self) -> str:
@@ -295,16 +296,18 @@ def _text_parts(text: str) -> list[Part]:
     trail_m = _TRAIL_DECOR.search(rest)
     trail = trail_m.group(0) if trail_m else ""
     core = rest[: len(rest) - len(trail)]
+    sdh = False
     for o, c in _BRACKETS:
         if core.startswith(o) and core.endswith(c) and core.count(o) == 1 and core.count(c) == 1:
             inner = core[1:-1]
             lead += o + inner[: len(inner) - len(inner.lstrip())]
             trail = inner[len(inner.rstrip()) :] + c + trail
             core = inner.strip()
+            sdh = True
             break
     if not _LETTER.search(core):
         return [text]
-    return [_Segment(lead=lead, core=core, trail=trail, caps=_is_caps(core))]
+    return [_Segment(lead=lead, core=core, trail=trail, caps=_is_caps(core), sdh=sdh)]
 
 
 def _line_parts(line: str) -> list[Part]:
@@ -530,6 +533,116 @@ def _unit_query(unit: list[_Slot]) -> str:
 TranslateFn = Callable[[list[str]], Awaitable[list[str]]]
 
 
+# --- Sound descriptions (SDH) -------------------------------------------------------
+# A bare "[pants]" reaches the translator without context ("pantalon"). An English verb phrase is
+# framed as a sentence ("He pants.") and the added subject is removed from the translation again.
+
+SDH_MAX_WORDS = 6
+_SDH_PHRASE = re.compile(r"[a-z]+(?: [a-z]+(?:['-][a-z]+)*)*")
+# Plural sound nouns that look like a third-person verb.
+_SDH_NOUNS = frozenset(
+    {
+        "alarms", "applause", "bells", "birds", "chimes", "dogs", "drums", "engines", "explosions",
+        "fireworks", "footsteps", "gunshots", "guns", "horns", "lyrics", "news", "sirens", "sounds",
+        "shots", "voices", "waves", "winds",
+    }
+)  # fmt: skip
+_SDH_NOT_VERB_S = ("ss", "us", "is", "ous")
+# "-ing" words that name a sound rather than an action of the speaker.
+_SDH_ING_NOUNS = frozenset({"beeping", "buzzing", "ringing", "ticking", "rustling", "thudding", "whirring"})
+# "clears throat" -> "He clears his throat." reads as a sentence; the possessive is kept in the result.
+_SDH_BODY = frozenset(
+    {"throat", "nose", "head", "teeth", "lips", "tongue", "fingers", "hands", "eyes", "breath", "fist", "knuckles"}
+)
+# A verb in "-s" is only trusted with one of these after it: "[tires screech]" is a noun and a verb.
+_SDH_PARTICLES = frozenset(
+    {"at", "away", "back", "down", "for", "in", "into", "off", "on", "out", "over", "through", "to", "up", "with"}
+)
+# Subject pronouns the translation must start with, and the auxiliaries an "-ing" frame may add.
+_SDH_PRONOUNS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
+    "fr": (("il", "elle", "ils", "elles", "on"), ("est", "sont")),
+    "nl": (("hij", "zij", "ze"), ("is", "zijn")),
+    "de": (("er", "sie"), ("ist", "sind")),
+    "es": (("él", "ella", "ellos", "ellas"), ("está", "están")),
+    "it": (("lui", "lei", "egli", "essi", "esse", "loro"), ("sta", "stanno")),
+    "pt": (("ele", "ela", "eles", "elas"), ("está", "estão")),
+}
+_SDH_PRO_DROP = frozenset({"es", "it", "pt"})  # "Jadea." without a pronoun is fine
+_SDH_ENGLISH_SUBJECTS = frozenset({"he", "she", "they"})
+
+
+@dataclass(frozen=True)
+class SdhFrame:
+    query: str  # English sentence sent to the translator
+    ing: bool  # an auxiliary ("is"/"are") was added
+
+
+def sdh_frame(core: str) -> SdhFrame | None:
+    """Frame an English sound description as a sentence, or None to translate it bare."""
+    phrase = " ".join(core.split()).lower()
+    words = phrase.split()
+    if not words or len(words) > SDH_MAX_WORDS or not _SDH_PHRASE.fullmatch(phrase):
+        return None
+    first = words[0]
+    if first in ("all", "both"):
+        if len(words) < 2 or words[1] in _SDH_NOUNS or words[1] in _SDH_BODY:
+            return None
+        ing = words[1].endswith("ing")
+        if len(words) >= 3 and words[2] in _SDH_BODY:
+            words.insert(2, "their")
+        return SdhFrame(("They are " if ing else "They ") + " ".join(words) + ".", ing)
+    if len(words) >= 2 and words[1] in _SDH_BODY:
+        words.insert(1, "his")
+    if first.endswith("ing") and len(first) > 4 and first not in _SDH_ING_NOUNS:
+        return SdhFrame("He is " + " ".join(words) + ".", True)
+    if (
+        first.endswith("s")
+        and len(first) > 3
+        and not first.endswith(_SDH_NOT_VERB_S)
+        and first not in _SDH_NOUNS
+        # "sirens wailing", "tires screech": a plural noun with a participle or a verb
+        and (
+            len(words) == 1
+            or words[1] == "his"
+            or (words[1].endswith("ly") and len(words[1]) > 4)  # "loudly", not "fly"
+            or words[1] in _SDH_PARTICLES
+        )
+    ):
+        return SdhFrame("He " + " ".join(words) + ".", False)
+    return None
+
+
+def sdh_unframe(translated: str, frame: SdhFrame, target: str, source_core: str) -> str | None:
+    """Remove the subject added by ``sdh_frame``; None when the result does not look as expected."""
+    lang = target.split("-")[0].lower()
+    table = _SDH_PRONOUNS.get(lang)
+    if table is None:
+        return None
+    pronouns, auxiliaries = table
+    text = _clean(translated)
+    if text.endswith(".") and not text.endswith(".."):
+        text = text[:-1].rstrip()
+    first, _, rest = text.partition(" ")
+    if first.lower() in pronouns and rest:
+        text = rest
+    elif lang not in _SDH_PRO_DROP or first.lower() in _SDH_ENGLISH_SUBJECTS:
+        return None  # no subject to remove, or the frame came back untranslated
+    if frame.ing:
+        aux, _, after = text.partition(" ")
+        if aux.lower() in auxiliaries and after:
+            text = after
+    m = _LETTER.search(text)
+    src = _LETTER.search(source_core)
+    if m is None or src is None:
+        return None
+    letter = text[m.start()].upper() if src.group(0).isupper() else text[m.start()].lower()
+    return text[: m.start()] + letter + text[m.start() + 1 :]
+
+
+def sdh_supported(target: str) -> bool:
+    return target.split("-")[0].lower() in _SDH_PRONOUNS
+
+
 @dataclass
 class TranslationResult:
     cues_total: int = 0
@@ -537,22 +650,37 @@ class TranslationResult:
     sample: list[str] = field(default_factory=list)
 
 
-async def _translate_units(units: list[list[_Slot]], translate: TranslateFn) -> list[list[_Slot]]:
+async def _translate_units(
+    units: list[list[_Slot]], translate: TranslateFn, sdh_target: str | None = None
+) -> list[list[_Slot]]:
     """Translate units and fill in every slot; returns the units that could not be split back."""
-    queries = [_unit_query(u) for u in units]
+    frames = [
+        sdh_frame(u[0].seg.core) if sdh_target and len(u) == 1 and u[0].seg.sdh else None for u in units
+    ]
+    queries = [f.query if f else _unit_query(u) for u, f in zip(units, frames, strict=True)]
     unique = list(dict.fromkeys(queries))
     translated = await translate(unique) if unique else []
     if len(translated) != len(unique):
         raise SubtitleError("Translation service returned an unexpected number of lines")
     lookup = dict(zip(unique, translated, strict=True))
     failed: list[list[_Slot]] = []
-    for unit, query in zip(units, queries, strict=True):
+    bare: list[list[_Slot]] = []
+    for unit, query, frame in zip(units, queries, frames, strict=True):
+        if frame is not None:
+            text = sdh_unframe(lookup[query], frame, sdh_target or "", unit[0].seg.core)
+            if text is None:  # unexpected shape: translate the description as it is
+                bare.append(unit)
+            else:
+                unit[0].out, unit[0].final = text, True
+            continue
         pieces = distribute(lookup[query], [len(s.seg.core) for s in unit]) if len(unit) > 1 else [lookup[query]]
         if pieces is None:
             failed.append(unit)
             continue
         for i, (slot, piece) in enumerate(zip(unit, pieces, strict=True)):
             slot.out, slot.final = piece, i == len(unit) - 1
+    if bare:
+        failed += await _translate_units(bare, translate)
     return failed
 
 
@@ -566,15 +694,20 @@ async def translate_subtitles(
     *,
     sentence_grouping: bool = True,
     max_gap_seconds: float = 2.0,
+    sdh_target: str | None = None,
 ) -> TranslationResult:
-    """Translate the text of every dialogue event in place. Timing is never touched."""
+    """Translate the text of every dialogue event in place. Timing is never touched.
+
+    ``sdh_target``: target language for framing English sound descriptions; None disables framing."""
+    if sdh_target is not None and not sdh_supported(sdh_target):
+        sdh_target = None
     events = [e for e in subs.events if not (e.is_comment or _is_drawing(e.text) or not e.text.strip())]
     originals = [e.text for e in events]
     cues = [_prepare_cue(i, e) for i, e in enumerate(events)]
     slots = [s for cue in cues for s in cue.slots]
     units = group_slots(slots, max_gap_seconds) if sentence_grouping else [[s] for s in slots]
 
-    failed = await _translate_units(units, translate)
+    failed = await _translate_units(units, translate, sdh_target)
     if failed:  # too few words to give every line one: translate those lines one by one
         await _translate_units(_singles(failed), translate)
     texts = [cue.rebuild() for cue in cues]

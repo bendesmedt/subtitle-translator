@@ -54,6 +54,25 @@ def test_translate_file(authed, root: Path, lt):
     assert not [p for p in root.iterdir() if p.name.startswith(".st-")]
 
 
+def _sent(lt) -> list[str]:
+    return [q for call in lt.calls if call.request.url.path == "/translate" for q in json.loads(call.request.content)["q"]]
+
+
+def test_sdh_framing_only_for_english_source(authed, root: Path, lt):
+    sdh = "1\n00:00:01,000 --> 00:00:02,000\n[sighs]\n"
+    (root / "a.en.srt").write_text(sdh)
+    (root / "b.de.srt").write_text(sdh)
+    assert _job(authed, ["a.en.srt", "b.de.srt"], source="auto")["status"] == "done"
+    # "FR He sighs." has no French pronoun, so the bare text is retried
+    assert _sent(lt) == ["He sighs.", "sighs", "sighs"]
+    assert "[FR sighs]" in (root / "a.fr.srt").read_text(encoding="utf-8-sig")
+
+    before = len(_sent(lt))
+    authed.app.state.settings.sdh_framing = False
+    assert _job(authed, ["a.en.srt"], overwrite=True)["status"] == "done"
+    assert _sent(lt)[before:] == ["sighs"]
+
+
 def test_skip_existing_then_overwrite(authed, root: Path, lt):
     (root / "Film.en.srt").write_text(SRT)
     (root / "Film.fr.srt").write_text("keep me")
@@ -197,10 +216,11 @@ def test_settings_roundtrip(authed, lt):
     resp = authed.put("/api/settings", json=s)
     assert resp.status_code == 200, resp.text
     assert resp.json()["api_key_set"] is True and "secret-key" not in resp.text
-    assert s["sentence_grouping"] is True and s["max_gap_seconds"] == 2.0
-    s.update({"sentence_grouping": False, "max_gap_seconds": 3.5})
+    assert s["sentence_grouping"] is True and s["max_gap_seconds"] == 2.0 and s["sdh_framing"] is True
+    s.update({"sentence_grouping": False, "max_gap_seconds": 3.5, "sdh_framing": False})
     assert authed.put("/api/settings", json=s).json()["max_gap_seconds"] == 3.5
     assert authed.get("/api/settings").json()["sentence_grouping"] is False
+    assert authed.get("/api/settings").json()["sdh_framing"] is False
     assert authed.put("/api/settings", json={**s, "max_gap_seconds": 60}).status_code == 422
     s.pop("libretranslate_api_key")
     s["media_root"] = "../"

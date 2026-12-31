@@ -39,6 +39,7 @@ def _public(request: Request, s: Settings) -> dict:
         "microdvd_fps": s.microdvd_fps,
         "sentence_grouping": s.sentence_grouping,
         "max_gap_seconds": s.max_gap_seconds,
+        "sdh_framing": s.sdh_framing,
         "session_idle_hours": s.session_idle_hours,
         "session_absolute_hours": s.session_absolute_hours,
     }
@@ -62,6 +63,7 @@ class SettingsIn(BaseModel):
     microdvd_fps: float = Field(gt=1, le=240)
     sentence_grouping: bool = True
     max_gap_seconds: float = Field(default=2.0, ge=0, le=10)
+    sdh_framing: bool = True
     session_idle_hours: float = Field(gt=0, le=24 * 30)
     session_absolute_hours: float = Field(gt=0, le=24 * 90)
 

@@ -79,6 +79,7 @@ class Settings(BaseModel):
     microdvd_fps: float = Field(default=23.976, gt=1, le=240)
     sentence_grouping: bool = True
     max_gap_seconds: float = Field(default=2.0, ge=0, le=10)
+    sdh_framing: bool = True
     session_idle_hours: float = Field(default=12, gt=0, le=24 * 30)
     session_absolute_hours: float = Field(default=72, gt=0, le=24 * 90)
 

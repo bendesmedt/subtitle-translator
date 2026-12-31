@@ -223,6 +223,15 @@ logged in.
 - Dialogue lines starting with a dash, lines with their own colour or tag, and sound effects in brackets or with ♪ are
   always translated on their own. All-caps sound cues are translated in sentence case and then converted back to capitals.
 - Translation quality depends on the LibreTranslate model. Short sound-effect cues in particular can come out literal or odd.
+- *Improve sound descriptions (SDH)* (Settings, on by default) sends a bracketed sound description such as `[sighs]` or
+  `(all scream)` as a short English sentence (`He sighs.`, `They all scream.`) and removes the added *he*/*they* from the
+  result, so it comes out as a verb (`[soupire]`, `(crient tous)`) instead of a noun or infinitive. It is a simple English
+  word-shape rule: it only runs for an English source (from the file name or chosen manually, not *auto* without a
+  language code), and noun phrases such as `[door slams]` or `[footsteps]` stay as they are. The added word is reliably
+  removed for French and Dutch; German, Spanish, Italian and Portuguese are best effort, and other languages are
+  translated as before. When the result does not start with the expected pronoun, the bare text is translated instead.
+  Word order follows LibreTranslate (`crient tous`, not `tous crient`), and it cannot fix words the model does not know
+  as a verb: the French model still turns `[pants]` into `pantalon`.
 
 ## Development
 

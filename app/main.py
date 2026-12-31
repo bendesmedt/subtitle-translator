@@ -87,6 +87,7 @@ def create_app(env: EnvSettings | None = None) -> FastAPI:
             microdvd_fps=s.microdvd_fps,
             sentence_grouping=s.sentence_grouping,
             max_gap_seconds=s.max_gap_seconds,
+            sdh_framing=s.sdh_framing,
         )
 
     state.jobs = JobManager(job_context)

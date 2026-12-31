@@ -285,6 +285,7 @@ async function loadSettings() {
     ST.$("s-fps").value = s.microdvd_fps;
     ST.$("s-grouping").checked = s.sentence_grouping;
     ST.$("s-gap").value = s.max_gap_seconds;
+    ST.$("s-sdh").checked = s.sdh_framing;
     ST.$("s-idle").value = s.session_idle_hours;
     ST.$("s-abs").value = s.session_absolute_hours;
     ST.$("pw-username").value = s.username;
@@ -326,6 +327,7 @@ ST.$("settings-form").addEventListener("submit", async (event) => {
     microdvd_fps: Number(ST.$("s-fps").value),
     sentence_grouping: ST.$("s-grouping").checked,
     max_gap_seconds: Number(ST.$("s-gap").value),
+    sdh_framing: ST.$("s-sdh").checked,
     session_idle_hours: Number(ST.$("s-idle").value),
     session_absolute_hours: Number(ST.$("s-abs").value),
   };
