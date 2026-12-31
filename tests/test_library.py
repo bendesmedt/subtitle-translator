@@ -59,18 +59,36 @@ def _sent(lt) -> list[str]:
 
 
 def test_sdh_framing_only_for_english_source(authed, root: Path, lt):
-    sdh = "1\n00:00:01,000 --> 00:00:02,000\n[sighs]\n"
+    sdh = "1\n00:00:01,000 --> 00:00:02,000\n[tuts]\n"
     (root / "a.en.srt").write_text(sdh)
     (root / "b.de.srt").write_text(sdh)
     assert _job(authed, ["a.en.srt", "b.de.srt"], source="auto")["status"] == "done"
-    # "FR He sighs." has no French pronoun, so the bare text is retried
-    assert _sent(lt) == ["He sighs.", "sighs", "sighs"]
-    assert "[FR sighs]" in (root / "a.fr.srt").read_text(encoding="utf-8-sig")
+    # "FR He tuts." has no French pronoun, so the bare text is retried
+    assert _sent(lt) == ["He tuts.", "tuts", "tuts"]
+    assert "[FR tuts]" in (root / "a.fr.srt").read_text(encoding="utf-8-sig")
 
     before = len(_sent(lt))
     authed.app.state.settings.sdh_framing = False
     assert _job(authed, ["a.en.srt"], overwrite=True)["status"] == "done"
-    assert _sent(lt)[before:] == ["sighs"]
+    assert _sent(lt)[before:] == ["tuts"]
+
+
+def test_sdh_glossary_in_jobs(authed, root: Path, lt):
+    sdh = "1\n00:00:01,000 --> 00:00:02,000\n[pants]\n\n2\n00:00:03,000 --> 00:00:04,000\n[groans]\n"
+    (root / "a.en.srt").write_text(sdh)
+    (root / "b.de.srt").write_text(sdh)
+    settings = authed.app.state.settings
+    settings.sdh_glossary_entries = {"fr": {"groans": "râle"}}
+    assert _job(authed, ["a.en.srt", "b.de.srt"], source="auto")["status"] == "done"
+    out = (root / "a.fr.srt").read_text(encoding="utf-8-sig")
+    assert "[halète]" in out and "[râle]" in out
+    assert _sent(lt) == ["pants", "groans"]  # only the German file went to LibreTranslate
+
+    before = len(_sent(lt))
+    settings.sdh_glossary = False
+    settings.sdh_framing = False
+    assert _job(authed, ["a.en.srt"], overwrite=True)["status"] == "done"
+    assert _sent(lt)[before:] == ["pants", "groans"]
 
 
 def test_skip_existing_then_overwrite(authed, root: Path, lt):
@@ -223,6 +241,20 @@ def test_settings_roundtrip(authed, lt):
     assert authed.get("/api/settings").json()["sdh_framing"] is False
     assert authed.put("/api/settings", json={**s, "max_gap_seconds": 60}).status_code == 422
     s.pop("libretranslate_api_key")
+
+    assert s["sdh_glossary"] is True and s["sdh_glossary_entries"] == {}
+    s.update({"sdh_glossary": False, "sdh_glossary_entries": {"fr": {" [Pants.] ": "halète "}, "nl": {}}})
+    resp = authed.put("/api/settings", json=s)
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["sdh_glossary"] is False
+    assert resp.json()["sdh_glossary_entries"] == {"fr": {"pants": "halète"}}
+    keep = {k: v for k, v in s.items() if k != "sdh_glossary_entries"}  # omitted = keep stored entries
+    assert authed.put("/api/settings", json=keep).json()["sdh_glossary_entries"] == {"fr": {"pants": "halète"}}
+    for bad in ({"fr": {"pants": "a\nb"}}, {"fr": {"x" * 101: "y"}}, {"FR": {"a": "b"}}, {"fr-CA": {"a": "b"}},
+                {"fr": {f"k{i}": "v" for i in range(501)}}, {"fr": {"pants": "  "}}, {"fr": {"a\u202e": "b"}}):
+        resp = authed.put("/api/settings", json={**s, "sdh_glossary_entries": bad})
+        assert resp.status_code == 400 and "lossary" in resp.json()["detail"], bad
+    assert authed.get("/api/settings/glossary").json()["builtin"]["fr"]["pants"] == "halète"
     s["media_root"] = "../"
     assert authed.put("/api/settings", json=s).status_code == 400
     assert authed.get("/api/languages").json()["languages"][0]["code"] == "en"

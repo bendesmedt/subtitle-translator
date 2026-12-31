@@ -2,6 +2,8 @@
 
 import pytest
 
+from app.config import Settings, load_settings, save_settings
+from app.sdh_glossary import BUILTIN, glossary_for, normalize_key, validate_entries
 from app.subtitles import SdhFrame, sdh_frame, sdh_unframe
 from tests.test_grouping import _run
 
@@ -117,3 +119,63 @@ async def test_framing_off_or_unsupported_language_sends_bare_text():
     for kwargs in ({}, {"sdh_target": None}, {"sdh_target": "ja"}):
         _, sent = await _run(cues, **kwargs)
         assert sent == ["pants", "all scream"]
+
+
+async def test_glossary_before_framing():
+    cues = [
+        (1.0, 2.0, "[pants]"),
+        (3.0, 4.0, '<font color="#ffff00">(PANTS.)</font>'),
+        (5.0, 6.0, "[ Chuckles  softly! ]"),
+        (7.0, 8.0, "- [gasps]\n- My pants are wet."),
+        (9.0, 10.0, "[tuts]"),
+    ]
+    out, sent = await _run(cues, FR, sdh_target="fr", glossary=glossary_for("fr"))
+    assert out == [
+        "[halète]",
+        '<font color="#ffff00">(HALÈTE)</font>',
+        "[ Rit doucement ]",
+        "- [a le souffle coupé]\\N- My pants are wet.",
+        "[tuts]",
+    ]
+    # only the dialogue and the miss reach the translator; the miss is still framed
+    assert sent == ["My pants are wet.", "He tuts.", "tuts"]
+
+
+async def test_glossary_nl_user_override_and_new_language():
+    cues = [(1.0, 2.0, "[pants]"), (3.0, 4.0, "[sighs]")]
+    out, sent = await _run(cues, glossary=glossary_for("nl-BE"))
+    assert out == ["[hijgt]", "[zucht]"] and sent == []
+    out, _ = await _run(cues, glossary=glossary_for("fr", {"fr": {"pants": "souffle fort"}}))
+    assert out == ["[souffle fort]", "[soupire]"]
+    out, sent = await _run(cues, glossary=glossary_for("de", {"de": {"pants": "keucht"}}))
+    assert out == ["[keucht]", "[sighs]"] and sent == ["sighs"]
+
+
+async def test_glossary_never_matches_dialogue_or_partial_text():
+    cues = [(1.0, 2.0, "pants"), (3.0, 4.0, "[pants heavily]"), (5.0, 6.0, "[pants] and more")]
+    _, sent = await _run(cues, glossary=glossary_for("fr"))
+    assert sent == ["pants", "pants heavily", "[pants] and more"]
+
+
+def test_builtin_glossary_is_normalised():
+    assert set(BUILTIN) == {"fr", "nl"} and BUILTIN["fr"].keys() == BUILTIN["nl"].keys()
+    for entries in BUILTIN.values():
+        assert all(normalize_key(k) == k and v.strip() == v and v for k, v in entries.items())
+
+
+@pytest.mark.parametrize("entries", [{"fr": {"[[[]]]": "x"}}, {"fr": {"pants": "[[[]]]"}}, {"fr": {"[([x])]": "y"}}])
+def test_glossary_rejects_nested_brackets(entries):
+    with pytest.raises(ValueError, match="nested brackets"):
+        validate_entries(entries)
+
+
+def test_glossary_validation_is_idempotent_and_survives_reload(tmp_path):
+    entries = validate_entries({"fr": {"[Pants!]": "(halète)", " door  slams ": "une porte claque"}})
+    assert validate_entries(entries) == entries == {"fr": {"pants": "halète", "door slams": "une porte claque"}}
+    path = tmp_path / "config.json"
+    settings = Settings(
+        username="u", password_hash="h", libretranslate_url="http://lt:5000", media_root="/media",
+        sdh_glossary_entries=entries,
+    )
+    save_settings(path, settings)
+    assert load_settings(path).sdh_glossary_entries == entries

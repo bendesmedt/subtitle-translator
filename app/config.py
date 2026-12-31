@@ -13,6 +13,8 @@ from urllib.parse import urlsplit
 
 from pydantic import BaseModel, Field, ValidationError, field_validator
 
+from .sdh_glossary import validate_entries
+
 log = logging.getLogger("subtitle_translator.config")
 
 CONFIG_FILENAME = "config.json"
@@ -80,6 +82,9 @@ class Settings(BaseModel):
     sentence_grouping: bool = True
     max_gap_seconds: float = Field(default=2.0, ge=0, le=10)
     sdh_framing: bool = True
+    sdh_glossary: bool = True
+    # User glossary for sound descriptions: {"fr": {"pants": "halète"}}; overrides the built-in entries.
+    sdh_glossary_entries: dict[str, dict[str, str]] = Field(default_factory=dict)
     session_idle_hours: float = Field(default=12, gt=0, le=24 * 30)
     session_absolute_hours: float = Field(default=72, gt=0, le=24 * 90)
 
@@ -87,6 +92,11 @@ class Settings(BaseModel):
     @classmethod
     def _check_url(cls, v: str) -> str:
         return validate_service_url(v)
+
+    @field_validator("sdh_glossary_entries")
+    @classmethod
+    def _check_glossary(cls, v: dict[str, dict[str, str]]) -> dict[str, dict[str, str]]:
+        return validate_entries(v)
 
     @property
     def max_file_bytes(self) -> int:

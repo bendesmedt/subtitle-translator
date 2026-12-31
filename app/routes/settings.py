@@ -11,6 +11,7 @@ from pydantic import BaseModel, Field
 from ..config import LANG_CODE_PATTERN, Settings, save_settings
 from ..deps import apply_settings, client_ip, require_csrf, require_session, require_settings
 from ..paths import PathError, to_relative, validate_media_root
+from ..sdh_glossary import BUILTIN, validate_entries
 from ..security import Session, hash_password, password_problem, verify_password
 from ..translator import TranslatorError, is_insecure_remote
 from .auth import _rate_limited, list_subdirs, test_connection
@@ -40,6 +41,8 @@ def _public(request: Request, s: Settings) -> dict:
         "sentence_grouping": s.sentence_grouping,
         "max_gap_seconds": s.max_gap_seconds,
         "sdh_framing": s.sdh_framing,
+        "sdh_glossary": s.sdh_glossary,
+        "sdh_glossary_entries": s.sdh_glossary_entries,
         "session_idle_hours": s.session_idle_hours,
         "session_absolute_hours": s.session_absolute_hours,
     }
@@ -64,6 +67,9 @@ class SettingsIn(BaseModel):
     sentence_grouping: bool = True
     max_gap_seconds: float = Field(default=2.0, ge=0, le=10)
     sdh_framing: bool = True
+    sdh_glossary: bool = True
+    # None = keep the stored entries
+    sdh_glossary_entries: dict[str, dict[str, str]] | None = None
     session_idle_hours: float = Field(gt=0, le=24 * 30)
     session_absolute_hours: float = Field(gt=0, le=24 * 90)
 
@@ -77,7 +83,12 @@ def update_settings(
     except PathError as exc:
         raise HTTPException(status_code=400, detail=f"Media folder: {exc}") from exc
     data = settings.model_dump()
-    data.update(body.model_dump(exclude={"libretranslate_api_key", "media_root"}))
+    data.update(body.model_dump(exclude={"libretranslate_api_key", "media_root", "sdh_glossary_entries"}))
+    if body.sdh_glossary_entries is not None:
+        try:
+            data["sdh_glossary_entries"] = validate_entries(body.sdh_glossary_entries)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
     data["media_root"] = str(root)
     if body.libretranslate_api_key is not None:
         data["libretranslate_api_key"] = body.libretranslate_api_key
@@ -89,6 +100,11 @@ def update_settings(
     apply_settings(request.app, new)
     log.info("Settings updated")
     return _public(request, new)
+
+
+@router.get("/api/settings/glossary")
+def builtin_glossary() -> dict:
+    return {"builtin": BUILTIN}
 
 
 @router.get("/api/settings/folders")

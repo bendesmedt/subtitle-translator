@@ -5,13 +5,15 @@ from __future__ import annotations
 import codecs
 import logging
 import re
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 
 import charset_normalizer
 import pysubs2
 from pysubs2.exceptions import UnknownFPSError
+
+from .sdh_glossary import normalize_key
 
 log = logging.getLogger("subtitle_translator.subtitles")
 
@@ -684,6 +686,22 @@ async def _translate_units(
     return failed
 
 
+def _apply_glossary(slot: _Slot, glossary: Mapping[str, str]) -> bool:
+    """Fill a bracketed sound description from the glossary; False when it has no entry."""
+    if not slot.seg.sdh:
+        return False
+    text = glossary.get(normalize_key(slot.seg.core))
+    if not text:
+        return False
+    first = _LETTER.search(slot.seg.core)
+    if first and first.group(0).isupper():  # "[Sighs]" -> "[Soupire]"; caps are re-applied by rebuild
+        m = _LETTER.search(text)
+        if m:
+            text = text[: m.start()] + text[m.start()].upper() + text[m.start() + 1 :]
+    slot.out, slot.final = text, True
+    return True
+
+
 def _singles(units: list[list[_Slot]]) -> list[list[_Slot]]:
     return [[s] for u in units for s in u]
 
@@ -695,10 +713,12 @@ async def translate_subtitles(
     sentence_grouping: bool = True,
     max_gap_seconds: float = 2.0,
     sdh_target: str | None = None,
+    glossary: Mapping[str, str] | None = None,
 ) -> TranslationResult:
     """Translate the text of every dialogue event in place. Timing is never touched.
 
-    ``sdh_target``: target language for framing English sound descriptions; None disables framing."""
+    ``sdh_target``: target language for framing English sound descriptions; None disables framing.
+    ``glossary``: fixed translations of whole sound descriptions, keyed by ``normalize_key``; checked first."""
     if sdh_target is not None and not sdh_supported(sdh_target):
         sdh_target = None
     events = [e for e in subs.events if not (e.is_comment or _is_drawing(e.text) or not e.text.strip())]
@@ -706,6 +726,8 @@ async def translate_subtitles(
     cues = [_prepare_cue(i, e) for i, e in enumerate(events)]
     slots = [s for cue in cues for s in cue.slots]
     units = group_slots(slots, max_gap_seconds) if sentence_grouping else [[s] for s in slots]
+    if glossary:  # sound descriptions are never grouped, so a hit is always a unit of its own
+        units = [u for u in units if not (len(u) == 1 and _apply_glossary(u[0], glossary))]
 
     failed = await _translate_units(units, translate, sdh_target)
     if failed:  # too few words to give every line one: translate those lines one by one

@@ -14,6 +14,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from .paths import PathError, resolve_media_path, to_relative
+from .sdh_glossary import glossary_for
 from .subtitles import (
     SubtitleError,
     dump_subtitles,
@@ -49,6 +50,7 @@ class JobContext:
     sentence_grouping: bool = True
     max_gap_seconds: float = 2.0
     sdh_framing: bool = True
+    sdh_glossary: dict[str, dict[str, str]] | None = None  # user entries; None disables the glossary
 
 
 @dataclass
@@ -273,13 +275,16 @@ class JobManager:
             )
 
         # Sound descriptions are framed as English sentences, so only for a known English source.
-        sdh_target = job.target if ctx.sdh_framing and same_language(source, "en") else None
+        english = same_language(source, "en")
+        sdh_target = job.target if ctx.sdh_framing and english else None
+        glossary = glossary_for(job.target, ctx.sdh_glossary) if ctx.sdh_glossary is not None and english else None
         result = await translate_subtitles(
             subs,
             translate,
             sentence_grouping=ctx.sentence_grouping,
             max_gap_seconds=ctx.max_gap_seconds,
             sdh_target=sdh_target,
+            glossary=glossary,
         )
         if job.cancel_requested:
             raise TranslationCancelled

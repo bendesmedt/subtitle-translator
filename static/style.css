@@ -79,6 +79,10 @@ table.files th { font-weight: 600; color: var(--muted); font-size: .85rem; }
 table.files td.sel, table.files th.sel { width: 2rem; }
 table.files td.name { word-break: break-all; }
 table.files td.num { white-space: nowrap; }
+#s-gl-list { max-height: 24rem; overflow-y: auto; margin-bottom: 1rem; }
+table.glossary td.actions { white-space: nowrap; text-align: right; }
+.badge { display: inline-block; padding: .05rem .45rem; border-radius: 999px; font-size: .75rem; border: 1px solid var(--accent); color: var(--accent); }
+.badge.muted { border-color: var(--border); color: var(--muted); }
 tr.dir td { background: color-mix(in srgb, var(--bg) 50%, transparent); }
 
 .badge { display: inline-block; padding: .05rem .5rem; border-radius: 999px; font-size: .8rem; border: 1px solid var(--border); white-space: nowrap; }

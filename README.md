@@ -231,7 +231,20 @@ logged in.
   removed for French and Dutch; German, Spanish, Italian and Portuguese are best effort, and other languages are
   translated as before. When the result does not start with the expected pronoun, the bare text is translated instead.
   Word order follows LibreTranslate (`crient tous`, not `tous crient`), and it cannot fix words the model does not know
-  as a verb: the French model still turns `[pants]` into `pantalon`.
+  as a verb: on its own, the French model turns `[pants]` into `pantalon`. The glossary below handles such cases.
+- *Use glossary for sound descriptions (SDH)* (Settings, on by default) gives fixed translations for whole sound
+  descriptions, checked before framing and before LibreTranslate. It ships with about 80 common tags for French and
+  Dutch (`[pants]` → `[halète]` / `[hijgt]`, `[chuckles]` → `[rit doucement]`, `[door slams]` → `[une porte claque]`).
+  An entry only matches the whole text inside one pair of brackets, ignoring case, extra spaces and a final `.` or
+  `!`: `[Pants]`, `(PANTS.)` and `[ pants ]` all match `pants`, but `[pants heavily]` and dialogue such as
+  `My pants are wet.` do not. Capitals in the source are kept (`[PANTS]` → `[HALÈTE]`, `[Sighs]` → `[Soupire]`).
+  Like framing, it only runs for an English source.
+
+  To add or change entries, open *Settings* → *Sound description glossary*, pick the target language, enter the
+  English description (with or without brackets) and its translation, and click *Add*, then *Save settings*. Use
+  *Override* on a built-in entry to replace it; deleting your entry brings the built-in one back. You can add entries
+  for any language, at most 500 per language and 100 characters per field. Entries are stored in `config/config.json`
+  and survive updates.
 
 ## Development
 

@@ -88,6 +88,7 @@ def create_app(env: EnvSettings | None = None) -> FastAPI:
             sentence_grouping=s.sentence_grouping,
             max_gap_seconds=s.max_gap_seconds,
             sdh_framing=s.sdh_framing,
+            sdh_glossary=s.sdh_glossary_entries if s.sdh_glossary else None,
         )
 
     state.jobs = JobManager(job_context)

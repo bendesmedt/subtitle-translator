@@ -9,7 +9,14 @@ const state = {
   openJobs: new Set(),
   settings: null,
   settingsMediaPath: "",
+  glossary: new Map(), // language -> Map(source -> translation); Maps keep keys like "__proto__" harmless
+  glossaryBuiltin: null,
+  glossaryLang: "",
 };
+
+function toMaps(obj) {
+  return new Map(Object.entries(obj || {}).map(([k, v]) => [k, new Map(Object.entries(v || {}))]));
+}
 
 const STATUS_LABELS = {
   pending: "pending", running: "translating…", done: "done", skipped: "skipped",
@@ -286,16 +293,127 @@ async function loadSettings() {
     ST.$("s-grouping").checked = s.sentence_grouping;
     ST.$("s-gap").value = s.max_gap_seconds;
     ST.$("s-sdh").checked = s.sdh_framing;
+    ST.$("s-gl-on").checked = s.sdh_glossary;
+    state.glossary = toMaps(s.sdh_glossary_entries);
     ST.$("s-idle").value = s.session_idle_hours;
     ST.$("s-abs").value = s.session_absolute_hours;
     ST.$("pw-username").value = s.username;
     const langs = state.languages.length ? state.languages : [{ code: s.default_source, name: s.default_source }, { code: s.default_target, name: s.default_target }];
     ST.fillLanguages(ST.$("s-source"), langs, s.default_source, false);
     ST.fillLanguages(ST.$("s-target"), langs, s.default_target, false);
+    await loadGlossary(langs, s.default_target);
     loadSettingsFolders(s.media_root);
   } catch (e) {
     ST.msg("settings-msg", e.message, "error");
   }
+}
+
+/* Sound description glossary: built-in entries are read-only, user entries replace them. */
+
+function glossaryKey(text) {
+  let t = text.trim();
+  if (t.length >= 2 && ((t[0] === "[" && t.endsWith("]")) || (t[0] === "(" && t.endsWith(")")))) t = t.slice(1, -1);
+  return t.toLowerCase().split(/\s+/).filter(Boolean).join(" ").replace(/[.!]+$/, "").trim();
+}
+
+function glossaryValue(text) {
+  let t = text.trim();
+  if (t.length >= 2 && ((t[0] === "[" && t.endsWith("]")) || (t[0] === "(" && t.endsWith(")")))) t = t.slice(1, -1);
+  return t.split(/\s+/).filter(Boolean).join(" ");
+}
+
+async function loadGlossary(langs, defaultTarget) {
+  if (!state.glossaryBuiltin) {
+    try {
+      state.glossaryBuiltin = toMaps((await ST.api("GET", "/api/settings/glossary")).builtin);
+    } catch (e) {
+      state.glossaryBuiltin = new Map();
+      ST.msg("s-gl-msg", e.message, "error");
+    }
+  }
+  const codes = new Map();
+  for (const lang of langs) {
+    const base = lang.code.split("-")[0].toLowerCase();
+    if (/^[a-z]{2,3}$/.test(base) && base !== "en" && !codes.has(base)) codes.set(base, lang.name);
+  }
+  for (const code of [...state.glossaryBuiltin.keys(), ...state.glossary.keys()]) {
+    if (!codes.has(code)) codes.set(code, code);
+  }
+  const select = ST.clear(ST.$("s-gl-lang"));
+  for (const [code, name] of [...codes].sort((a, b) => a[1].localeCompare(b[1]))) {
+    select.append(ST.el("option", { value: code, text: name === code ? code : `${name} (${code})` }));
+  }
+  const current = state.glossaryLang || defaultTarget.split("-")[0].toLowerCase();
+  if (codes.has(current)) select.value = current;
+  renderGlossary();
+}
+
+function renderGlossary() {
+  const lang = ST.$("s-gl-lang").value;
+  state.glossaryLang = lang;
+  const builtin = (state.glossaryBuiltin && state.glossaryBuiltin.get(lang)) || new Map();
+  const user = state.glossary.get(lang) || new Map();
+  const container = ST.clear(ST.$("s-gl-list"));
+  const keys = [...new Set([...user.keys(), ...builtin.keys()])].sort();
+  if (!keys.length) {
+    container.append(ST.el("p", { class: "hint", text: "No entries for this language yet." }));
+    return;
+  }
+  const tbody = ST.el("tbody");
+  for (const key of keys) {
+    const own = user.has(key);
+    const value = own ? user.get(key) : builtin.get(key);
+    const actions = ST.el("td", { class: "actions" },
+      ST.el("button", { type: "button", class: "link", text: own ? "Edit" : "Override", onclick: () => editGlossary(key, value) }));
+    if (own) {
+      actions.append(" ", ST.el("button", { type: "button", class: "link", text: "Delete", "aria-label": `Delete ${key}`, onclick: () => {
+        user.delete(key);
+        if (!user.size) state.glossary.delete(lang);
+        renderGlossary();
+      } }));
+    }
+    tbody.append(ST.el("tr", {},
+      ST.el("td", { text: key }),
+      ST.el("td", { text: value }),
+      ST.el("td", {}, own ? (builtin.has(key) ? ST.el("span", { class: "badge", text: "Yours" }) : "")
+        : ST.el("span", { class: "badge muted", text: "Built-in" })),
+      actions));
+  }
+  container.append(ST.el("table", { class: "files glossary" },
+    ST.el("thead", {}, ST.el("tr", {},
+      ST.el("th", { text: "Source" }), ST.el("th", { text: "Translation" }), ST.el("th"), ST.el("th"))),
+    tbody));
+}
+
+function editGlossary(key, value) {
+  ST.$("s-gl-src").value = key;
+  ST.$("s-gl-dst").value = value;
+  ST.$("s-gl-dst").focus();
+}
+
+function addGlossary() {
+  const lang = ST.$("s-gl-lang").value;
+  const key = glossaryKey(ST.$("s-gl-src").value);
+  const value = glossaryValue(ST.$("s-gl-dst").value);
+  if (!lang || !key || !value) { ST.msg("s-gl-msg", "Enter a source and a translation.", "error"); return; }
+  if (key.length > 100 || value.length > 100) { ST.msg("s-gl-msg", "Entries are at most 100 characters.", "error"); return; }
+  if (/[[\]()]/.test(key + value)) { ST.msg("s-gl-msg", "Use at most one pair of brackets around an entry.", "error"); return; }
+  if (!state.glossary.has(lang)) state.glossary.set(lang, new Map());
+  const entries = state.glossary.get(lang);
+  if (!entries.has(key) && entries.size >= 500) { ST.msg("s-gl-msg", "At most 500 entries per language.", "error"); return; }
+  entries.set(key, value);
+  ST.$("s-gl-src").value = "";
+  ST.$("s-gl-dst").value = "";
+  ST.msg("s-gl-msg", "Added. Save the settings to keep it.", "ok");
+  renderGlossary();
+}
+
+ST.$("s-gl-lang").addEventListener("change", renderGlossary);
+ST.$("s-gl-add").addEventListener("click", addGlossary);
+for (const id of ["s-gl-src", "s-gl-dst"]) {
+  ST.$(id).addEventListener("keydown", (event) => {
+    if (event.key === "Enter") { event.preventDefault(); addGlossary(); }
+  });
 }
 
 ST.$("s-test").addEventListener("click", async () => {
@@ -328,6 +446,8 @@ ST.$("settings-form").addEventListener("submit", async (event) => {
     sentence_grouping: ST.$("s-grouping").checked,
     max_gap_seconds: Number(ST.$("s-gap").value),
     sdh_framing: ST.$("s-sdh").checked,
+    sdh_glossary: ST.$("s-gl-on").checked,
+    sdh_glossary_entries: Object.fromEntries([...state.glossary].map(([k, v]) => [k, Object.fromEntries(v)])),
     session_idle_hours: Number(ST.$("s-idle").value),
     session_absolute_hours: Number(ST.$("s-abs").value),
   };
